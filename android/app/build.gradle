@@ -95,8 +95,8 @@ android {
         applicationId "com.pratham.learning"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 150
-        versionName "0.0.150"
+        versionCode 151
+        versionName "0.0.151"
     }
     signingConfigs {
         debug {
