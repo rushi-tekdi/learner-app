@@ -20,6 +20,119 @@ const jsString = (value) =>
     .replace(/\u2028/g, '\\u2028')
     .replace(/\u2029/g, '\\u2029');
 
+// The learner web app renders its own header (MUI AppBar, class MuiAppBar-root — the
+// hamburger menu, Pratham logo and language picker) and its site-wide footer on every
+// route, /support-request included. There's no query param the web app checks to
+// suppress them for an embedded WebView, so they're hidden here on the native side
+// instead of touching the web app. Same approach as CampToClubSurveyWebViewScreen —
+// see that file for the fuller explanation of the AppBar ancestor walk and why a
+// MutationObserver is used instead of a fixed delay. Two things differ on this page:
+//
+//  - The learner footer is position:fixed and is preceded by its own aria-hidden
+//    spacer Box that reserves the strip's height OUTSIDE the <footer> element, so
+//    hiding <footer> alone leaves a blank band at the bottom. The spacer is collapsed
+//    too.
+//  - The page's own in-content back arrow (KeyboardBackspaceOutlinedIcon next to
+//    "We're Here to Help") calls window.history.back(), which has nothing to go back
+//    to here since this is the WebView's first page — the native BackHeader above is
+//    the real way out. Unlike the survey list's, it is a plain Box (a div) rather
+//    than a <button>, so it is reached via parentElement, not closest('button'); and
+//    with no second page to return from, it stays hidden throughout.
+const HIDE_WEB_CHROME_SCRIPT = `
+  (function() {
+    function ensureChromeHiddenStyle() {
+      if (!document.getElementById('rn-hide-web-chrome')) {
+        var style = document.createElement('style');
+        style.id = 'rn-hide-web-chrome';
+        style.innerHTML = 'header.MuiAppBar-root { display: none !important; } footer { display: none !important; }';
+        (document.head || document.documentElement).appendChild(style);
+      }
+    }
+
+    // Walk up from the AppBar hiding every ancestor box that still reserves height,
+    // not just its immediate parent (stops short of the shared root box, which also
+    // holds the actual page content as a sibling).
+    function hideAppBarAncestors() {
+      var appBar = document.querySelector('header.MuiAppBar-root');
+      var ancestor = appBar ? appBar.parentElement : null;
+      var hops = 0;
+      while (ancestor && hops < 3) {
+        ancestor.style.setProperty('display', 'none', 'important');
+        ancestor.style.setProperty('min-height', '0', 'important');
+        ancestor.style.setProperty('height', '0', 'important');
+        ancestor = ancestor.parentElement;
+        hops += 1;
+      }
+    }
+
+    // The footer's spacer sits immediately before it and is aria-hidden with no
+    // children of its own, so collapsing it cannot take real content with it.
+    function collapseFooterSpacer() {
+      var footer = document.querySelector('footer');
+      var spacer = footer ? footer.previousElementSibling : null;
+      if (spacer && spacer.getAttribute('aria-hidden') === 'true' && !spacer.children.length) {
+        spacer.style.setProperty('display', 'none', 'important');
+        spacer.style.setProperty('height', '0', 'important');
+      }
+    }
+
+    // Returns the arrow's wrapper so applyAll can reach the title row it sits in.
+    function hideInContentBackArrow() {
+      var backIcon = document.querySelector('svg[data-testid="KeyboardBackspaceOutlinedIcon"]');
+      var backBox = backIcon ? backIcon.parentElement : null;
+      if (backBox) {
+        backBox.style.setProperty('display', 'none', 'important');
+      }
+      return backBox;
+    }
+
+    // The heading's left offset came from the back arrow's own margin (ml: 1rem on the
+    // web side), so hiding the arrow left "We're Here to Help" flush against the screen
+    // edge; and scrollIntoView aligns the row's top with the viewport, leaving nothing
+    // above it. Padding on the row itself restores both — it is inside the border box,
+    // so scrollIntoView keeps the top padding visible.
+    function spaceTitleRow(titleRow) {
+      titleRow.style.setProperty('padding-left', '1rem', 'important');
+      titleRow.style.setProperty('padding-right', '1rem', 'important');
+      titleRow.style.setProperty('padding-top', '1rem', 'important');
+    }
+
+    // Scroll to the heading at most once per page view — otherwise every DOM mutation
+    // on the same page would keep yanking the user's scroll position back to the top.
+    var scrolledForPath = null;
+    function applyAll() {
+      ensureChromeHiddenStyle();
+      hideAppBarAncestors();
+      collapseFooterSpacer();
+
+      var backBox = hideInContentBackArrow();
+      var titleRow = backBox ? backBox.parentElement : null;
+      if (!titleRow) {
+        return;
+      }
+      spaceTitleRow(titleRow);
+
+      if (scrolledForPath !== window.location.pathname) {
+        titleRow.scrollIntoView({ block: 'start' });
+        scrolledForPath = window.location.pathname;
+      }
+    }
+
+    applyAll();
+
+    // One observer persists for the lifetime of the WebView; re-injecting this
+    // script on every load/navigation must not create a second one.
+    if (!window.__rnSupportChromeObserver) {
+      window.__rnSupportChromeObserver = new MutationObserver(applyAll);
+      window.__rnSupportChromeObserver.observe(document.documentElement, {
+        childList: true,
+        subtree: true,
+      });
+    }
+  })();
+  true;
+`;
+
 const buildInjectedJavaScript = (entries) => {
   const statements = Object.entries(entries).map(([key, value]) =>
     value === null || value === undefined || value === ''
@@ -36,7 +149,7 @@ const buildInjectedJavaScript = (entries) => {
         console.error('[BeforeLoad] Error seeding support request WebView:', error);
       }
     })();
-    true;
+    ${HIDE_WEB_CHROME_SCRIPT}
   `;
 };
 
@@ -129,14 +242,24 @@ const SupportRequestWebViewScreen = () => {
               source={{ uri: url }}
               originWhitelist={['*']}
               injectedJavaScriptBeforeContentLoaded={injectedJavaScript}
-              // Deliberately not re-injected after load or on navigation, unlike the
-              // login and programs WebViews. Those only set a constant flag; this script
-              // carries credentials, and re-running it would overwrite a token the web
-              // app rotated during the session.
-              onLoad={() => setLoading(false)}
-              onNavigationStateChange={(navState) =>
-                setCanGoBack(navState.canGoBack)
-              }
+              // The credential-seeding half of injectedJavaScriptBeforeContentLoaded is
+              // deliberately not re-run after load (see ProfileWebViewScreen) — it would
+              // overwrite a token the web app rotated during the session. The chrome
+              // script carries no credentials, so it is safe to re-apply on load and on
+              // every in-app navigation below, same as CampToClubSurveyWebViewScreen.
+              injectedJavaScript={HIDE_WEB_CHROME_SCRIPT}
+              onLoad={() => {
+                setLoading(false);
+                if (webViewRef.current) {
+                  webViewRef.current.injectJavaScript(HIDE_WEB_CHROME_SCRIPT);
+                }
+              }}
+              onNavigationStateChange={(navState) => {
+                setCanGoBack(navState.canGoBack);
+                if (webViewRef.current) {
+                  webViewRef.current.injectJavaScript(HIDE_WEB_CHROME_SCRIPT);
+                }
+              }}
               // No onShouldStartLoadWithRequest / link interception here on purpose: the
               // page embeds a Google Apps Script app in a nested iframe
               // (script.google.com → script.googleusercontent.com), and intercepting

@@ -375,8 +375,14 @@ const OtherSettings = ({ route }) => {
               />
             </View>
           </TouchableOpacity>
+          {/* Last visible row in the card now that Contact Us is hidden, hence no
+              bottom divider. */}
           <TouchableOpacity
-            style={[globalStyles.flexrow, styles.borderColor]}
+            style={[
+              globalStyles.flexrow,
+              styles.borderColor,
+              { borderBottomWidth: 0 },
+            ]}
             onPress={() => {
               setModalVisible(true);
             }}
@@ -402,6 +408,10 @@ const OtherSettings = ({ route }) => {
               />
             </View>
           </TouchableOpacity>
+          {/* Contact Us (the older JotForm support form) is hidden — the Support Request
+              row above replaces it with the web support desk. The 'SupportRequest' route
+              itself stays registered: that row still falls back to it when
+              LEARNER_PLP_LINK is not configured for a build.
           <TouchableOpacity
             style={[
               globalStyles.flexrow,
@@ -432,7 +442,7 @@ const OtherSettings = ({ route }) => {
                 size={30}
               />
             </View>
-          </TouchableOpacity>
+          </TouchableOpacity> */}
         </View>
         <TouchableOpacity
           style={[globalStyles.flexrow, styles.logout]}
